@@ -157,6 +157,7 @@ private slots:
     void connectionManagerValidChanged();
     void connectionContextValidChanged();
     void cellularConnected(bool connected);
+    void initializationFinished(bool success);
 
 private:
     void loadDefaultsFromConfigurationFile();
@@ -224,6 +225,7 @@ private:
 
     bool m_gpsStarted;
     bool m_gnssInitialised;
+    bool m_pendingNoCachedAidingData;
 
     LocationSettings *m_locationSettings;
 

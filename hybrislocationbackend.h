@@ -134,6 +134,13 @@ public:
     explicit HybrisLocationBackend(QObject *parent = 0) : QObject(parent) {};
     virtual ~HybrisLocationBackend() {}
 
+    virtual bool initializationPending() const { return false; }
+    virtual void cancelInitialization() {}
+
+signals:
+    void initializationFinished(bool success);
+
+public:
     // Gnss
     virtual bool gnssInit() = 0;
     virtual bool gnssStart() = 0;
