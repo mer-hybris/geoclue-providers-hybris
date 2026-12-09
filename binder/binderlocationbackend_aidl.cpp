@@ -483,7 +483,7 @@ void geoclue_binder_gnss_gnss_died(
 {
     Q_UNUSED(obj);
     BinderLocationBackendAidl *self = (BinderLocationBackendAidl *)user_data;
-    self->dropGnss();
+    self->handleGnssDeath();
 }
 
 }
@@ -495,6 +495,63 @@ void geoclue_binder_gnss_gnss_died(
 BinderLocationBackendAidl::BinderLocationBackendAidl(QObject *parent)
 :   BinderLocationBackend(parent)
 {
+}
+
+BinderLocationBackendAidl::~BinderLocationBackendAidl()
+{
+    cancelPending();
+}
+
+void BinderLocationBackendAidl::cancelPending()
+{
+    GBinderClient *client = m_pendingClient;
+    const gulong id = m_pendingId;
+    m_pendingClient = Q_NULLPTR;
+    m_pendingId = 0;
+    if (client && id)
+        gbinder_client_cancel(client, id);
+}
+
+void BinderLocationBackendAidl::cancelInitialization()
+{
+    if (m_initializationPending) {
+        m_initializationPending = false;
+        cancelPending();
+        dropGnss();
+    }
+}
+
+void BinderLocationBackendAidl::handleGnssDeath()
+{
+    const bool pending = m_initializationPending;
+    m_initializationPending = false;
+    cancelPending();
+    dropGnss();
+    if (pending)
+        emit initializationFinished(false);
+}
+
+void BinderLocationBackendAidl::asyncReply(GBinderClient *,
+                                            GBinderRemoteReply *reply,
+                                            int status, void *user_data)
+{
+    BinderLocationBackendAidl *self = static_cast<BinderLocationBackendAidl *>(user_data);
+    self->m_pendingClient = Q_NULLPTR;
+    self->m_pendingId = 0;
+    self->processAsyncReply(reply, status);
+}
+
+gulong BinderLocationBackendAidl::transactAsync(GBinderClient *client,
+                                                guint32 code,
+                                                GBinderLocalRequest *req)
+{
+    m_pendingClient = client;
+    const gulong id = gbinder_client_transact(client, code, 0, req,
+                                               asyncReply, Q_NULLPTR, this);
+    m_pendingId = id;
+    if (!id)
+        m_pendingClient = Q_NULLPTR;
+    return id;
 }
 
 bool BinderLocationBackendAidl::isSupported()
@@ -527,10 +584,12 @@ bool BinderLocationBackendAidl::isSupported()
 // Gnss
 bool BinderLocationBackendAidl::gnssInit()
 {
-    bool ret = false;
+    if (m_initializationPending)
+        return false;
+    if (m_clientGnss)
+        return true;
 
     qWarning("Initialising GNSS interface");
-
     m_sm = gbinder_servicemanager_new(GNSS_BINDER_DEFAULT_DEV);
     if (m_sm) {
         int status = 0;
@@ -542,7 +601,6 @@ bool BinderLocationBackendAidl::gnssInit()
 
         if (m_remoteGnss) {
             GBinderLocalRequest *req;
-            GBinderRemoteReply *reply;
 
             /* get_service returns auto-released reference,
              * we need to add a reference of our own */
@@ -558,22 +616,107 @@ bool BinderLocationBackendAidl::gnssInit()
             /* IGnss::setCallback */
             req = gbinder_client_new_request(m_clientGnss);
             gbinder_local_request_append_local_object(req, m_callbackGnss);
-            reply = gbinder_client_transact_sync_reply(m_clientGnss,
-                GNSS_AIDL_SET_CALLBACK, req, &status);
-
-            if (!status && isReplySuccess(reply)) {
-                ret = true;
+            m_initializationPending = true;
+            m_initialisationStage = InitialisationCore;
+            if (!transactAsync(m_clientGnss, GNSS_AIDL_SET_CALLBACK, req)) {
+                m_initializationPending = false;
+                gbinder_local_request_unref(req);
+                dropGnss();
+                return false;
             }
-
             gbinder_local_request_unref(req);
-            gbinder_remote_reply_unref(reply);
+            return false;
         }
     }
 
-    if (!ret) {
-        qWarning("Failed to initialise AIDL GNSS interface");
+    qWarning("Failed to initialise AIDL GNSS interface");
+    return false;
+}
+
+void BinderLocationBackendAidl::processAsyncReply(GBinderRemoteReply *reply,
+                                                 int status)
+{
+    // Fetch and register each extension in the established order.
+    const struct Extension {
+        guint32 getCode;
+        const char *interface;
+        const char *callbackInterface;
+        guint32 setCallbackCode;
+        GBinderLocalTransactFunc handler;
+        GBinderRemoteObject **remote;
+        GBinderClient **client;
+        GBinderLocalObject **callback;
+        const char *name;
+    } extensions[] = {
+        { GNSS_AIDL_GET_EXTENSION_AGNSS, AGNSS_AIDL_REMOTE,
+          AGNSS_AIDL_CALLBACK, AGNSS_AIDL_SET_CALLBACK, geoclue_binder_agnss_callback,
+          &m_remoteAGnss, &m_clientAGnss, &m_callbackAGnss, "AGNSS" },
+        { GNSS_AIDL_GET_EXTENSION_GNSS_VISIBILITY_CONTROL, GNSS_AIDL_VISIBILITY_CONTROL_REMOTE,
+          GNSS_AIDL_VISIBILITY_CONTROL_CALLBACK, GNSS_AIDL_VISIBILITY_CONTROL_SET_CALLBACK,
+          geoclue_binder_gnss_ni_callback, &m_remoteGnssNi, &m_clientGnssNi, &m_callbackGnssNi, "GNSS NI" },
+        { GNSS_AIDL_GET_EXTENSION_AGNSS_RIL, AGNSS_AIDL_RIL_REMOTE,
+          AGNSS_AIDL_RIL_CALLBACK, AGNSS_AIDL_RIL_SET_CALLBACK, geoclue_binder_agnss_ril_callback,
+          &m_remoteAGnssRil, &m_clientAGnssRil, &m_callbackAGnssRil, "AGNSS RIL" },
+        { GNSS_AIDL_GET_EXTENSION_PDSD, GNSS_AIDL_PSDS_REMOTE,
+          GNSS_AIDL_PSDS_CALLBACK, GNSS_AIDL_PSDS_SET_CALLBACK, geoclue_binder_gnss_xtra_callback,
+          &m_remoteGnssXtra, &m_clientGnssXtra, &m_callbackGnssXtra, "GNSS Xtra" },
+        { GNSS_AIDL_GET_EXTENSION_GNSS_DEBUG, GNSS_AIDL_DEBUG_REMOTE,
+          Q_NULLPTR, 0, Q_NULLPTR, &m_remoteGnssDebug, &m_clientGnssDebug, Q_NULLPTR, "GNSS Debug" }
+    };
+
+    if (m_initialisationStage == InitialisationCore) {
+        if (status || !isReplySuccess(reply)) {
+            finishInitialisation(false);
+            return;
+        }
+        m_extensionIndex = 0;
+    } else {
+        const Extension &extension = extensions[m_extensionIndex];
+        if (m_initialisationStage == InitialisationExtensionFetch) {
+            if (!status)
+                *extension.remote = getExtensionObject(reply,
+                    extension.getCode == GNSS_AIDL_GET_EXTENSION_PDSD);
+            if (*extension.remote) {
+                qWarning("Initialising %s interface", extension.name);
+                *extension.client = gbinder_client_new(*extension.remote, extension.interface);
+                if (extension.callback) {
+                    *extension.callback = gbinder_servicemanager_new_local_object(m_sm,
+                        extension.callbackInterface, extension.handler, this);
+                    gbinder_local_object_set_stability(*extension.callback, GBINDER_STABILITY_VINTF);
+                    GBinderLocalRequest *req = gbinder_client_new_request(*extension.client);
+                    gbinder_local_request_append_local_object(req, *extension.callback);
+                    m_initialisationStage = InitialisationExtensionCallback;
+                    const gulong id = transactAsync(*extension.client, extension.setCallbackCode, req);
+                    gbinder_local_request_unref(req);
+                    if (id)
+                        return;
+                    qWarning("Initialising %s interface failed", extension.name);
+                }
+            }
+        } else if (status || !isReplySuccess(reply)) {
+            qWarning("Initialising %s interface failed", extension.name);
+        }
+        ++m_extensionIndex;
     }
-    return ret;
+
+    m_initialisationStage = InitialisationExtensionFetch;
+    for (; m_extensionIndex < int(sizeof(extensions) / sizeof(extensions[0])); ++m_extensionIndex) {
+        if (transactAsync(m_clientGnss, extensions[m_extensionIndex].getCode, Q_NULLPTR))
+            return;
+    }
+    finishInitialisation(true);
+}
+
+void BinderLocationBackendAidl::finishInitialisation(bool success)
+{
+    if (!m_initializationPending)
+        return;
+    m_initializationPending = false;
+    if (!success) {
+        qWarning("Failed to initialise AIDL GNSS interface");
+        dropGnss();
+    }
+    emit initializationFinished(success);
 }
 
 bool BinderLocationBackendAidl::gnssStart()
@@ -632,6 +775,8 @@ bool BinderLocationBackendAidl::gnssStop()
 
 void BinderLocationBackendAidl::gnssCleanup()
 {
+    m_initializationPending = false;
+    cancelPending();
     if (m_clientGnss) {
         gbinder_client_transact(m_clientGnss, GNSS_AIDL_CLOSE, 0, NULL, NULL, NULL, NULL);
     }
@@ -800,58 +945,13 @@ bool BinderLocationBackendAidl::gnssSetPositionMode(
 // GnssDebug
 void BinderLocationBackendAidl::gnssDebugInit()
 {
-    GBinderRemoteReply *reply;
-    int status = 0;
-
-    reply = gbinder_client_transact_sync_reply(m_clientGnss,
-        GNSS_AIDL_GET_EXTENSION_GNSS_DEBUG, Q_NULLPTR, &status);
-
-    if (!status) {
-        m_remoteGnssDebug = getExtensionObject(reply);
-        if (m_remoteGnssDebug) {
-            qWarning("Initialising GNSS Debug interface");
-            m_clientGnssDebug = gbinder_client_new(m_remoteGnssDebug, GNSS_AIDL_DEBUG_REMOTE);
-        }
-    }
-    gbinder_remote_reply_unref(reply);
+    /* AIDL extension registration is part of gnssInit(). */
 }
 
 // GnnNi
 void BinderLocationBackendAidl::gnssNiInit()
 {
-    GBinderRemoteReply *reply;
-    int status = 0;
-
-    reply = gbinder_client_transact_sync_reply(m_clientGnss,
-        GNSS_AIDL_GET_EXTENSION_GNSS_VISIBILITY_CONTROL, Q_NULLPTR, &status);
-
-    if (!status) {
-        m_remoteGnssNi = getExtensionObject(reply);
-
-        if (m_remoteGnssNi) {
-            qWarning("Initialising GNSS NI interface");
-            GBinderLocalRequest *req;
-            m_clientGnssNi = gbinder_client_new(m_remoteGnssNi, GNSS_AIDL_VISIBILITY_CONTROL_REMOTE);
-            m_callbackGnssNi = gbinder_servicemanager_new_local_object
-                (m_sm, GNSS_AIDL_VISIBILITY_CONTROL_CALLBACK, geoclue_binder_gnss_ni_callback, this);
-            gbinder_local_object_set_stability(m_callbackGnssNi,
-                GBINDER_STABILITY_VINTF);
-
-            gbinder_remote_reply_unref(reply);
-
-            /* IGnssNi::setCallback */
-            req = gbinder_client_new_request(m_clientGnssNi);
-            gbinder_local_request_append_local_object(req, m_callbackGnssNi);
-            reply = gbinder_client_transact_sync_reply(m_clientGnssNi,
-                GNSS_AIDL_VISIBILITY_CONTROL_SET_CALLBACK, req, &status);
-
-            if (status) {
-                qWarning("Initialising GNSS NI interface failed %d", status);
-            }
-            gbinder_local_request_unref(req);
-        }
-    }
-    gbinder_remote_reply_unref(reply);
+    /* AIDL assistance registration is part of gnssInit(). */
 }
 
 void BinderLocationBackendAidl::gnssNiRespond(
@@ -865,40 +965,7 @@ void BinderLocationBackendAidl::gnssNiRespond(
 // GnssXtra
 void BinderLocationBackendAidl::gnssXtraInit()
 {
-    GBinderRemoteReply *reply;
-    int status = 0;
-
-    reply = gbinder_client_transact_sync_reply(m_clientGnss,
-        GNSS_AIDL_GET_EXTENSION_PDSD, Q_NULLPTR, &status);
-
-    if (!status) {
-        m_remoteGnssXtra = getExtensionObject(reply, true);
-
-        if (m_remoteGnssXtra) {
-            qWarning("Initialising GNSS Xtra interface");
-            GBinderLocalRequest *req;
-            m_clientGnssXtra = gbinder_client_new(m_remoteGnssXtra, GNSS_AIDL_PSDS_REMOTE);
-            m_callbackGnssXtra = gbinder_servicemanager_new_local_object
-                (m_sm, GNSS_AIDL_PSDS_CALLBACK,
-                 geoclue_binder_gnss_xtra_callback, this);
-            gbinder_local_object_set_stability(m_callbackGnssXtra,
-                GBINDER_STABILITY_VINTF);
-
-            gbinder_remote_reply_unref(reply);
-
-            /* IGnssXtra::setCallback */
-            req = gbinder_client_new_request(m_clientGnssXtra);
-            gbinder_local_request_append_local_object(req, m_callbackGnssXtra);
-            reply = gbinder_client_transact_sync_reply(m_clientGnssXtra,
-                GNSS_AIDL_PSDS_SET_CALLBACK, req, &status);
-
-            if (status) {
-                qWarning("Initialising GNSS Xtra interface failed");
-            }
-            gbinder_local_request_unref(req);
-        }
-    }
-    gbinder_remote_reply_unref(reply);
+    /* AIDL assistance registration is part of gnssInit(). */
 }
 
 bool BinderLocationBackendAidl::gnssXtraInjectXtraData(QByteArray &xtraData)
@@ -935,40 +1002,7 @@ bool BinderLocationBackendAidl::gnssXtraInjectXtraData(QByteArray &xtraData)
 // AGnss
 void BinderLocationBackendAidl::aGnssInit()
 {
-    GBinderRemoteReply *reply;
-    int status = 0;
-
-    reply = gbinder_client_transact_sync_reply(m_clientGnss,
-        GNSS_AIDL_GET_EXTENSION_AGNSS, Q_NULLPTR, &status);
-
-    if (!status) {
-        m_remoteAGnss = getExtensionObject(reply);
-
-        if (m_remoteAGnss) {
-            qWarning("Initialising AGNSS interface");
-            GBinderLocalRequest *req;
-            m_clientAGnss = gbinder_client_new(m_remoteAGnss, AGNSS_AIDL_REMOTE);
-            m_callbackAGnss = gbinder_servicemanager_new_local_object
-                (m_sm, AGNSS_AIDL_CALLBACK,
-                geoclue_binder_agnss_callback, this);
-            gbinder_local_object_set_stability(m_callbackAGnss,
-                GBINDER_STABILITY_VINTF);
-
-            gbinder_remote_reply_unref(reply);
-
-            /* IAGnss::setCallback */
-            req = gbinder_client_new_request(m_clientAGnss);
-            gbinder_local_request_append_local_object(req, m_callbackAGnss);
-            reply = gbinder_client_transact_sync_reply(m_clientAGnss,
-                AGNSS_AIDL_SET_CALLBACK, req, &status);
-
-            if (status) {
-                qWarning("Initialising AGNSS interface failed %d", status);
-            }
-            gbinder_local_request_unref(req);
-        }
-    }
-    gbinder_remote_reply_unref(reply);
+    /* AIDL assistance registration is part of gnssInit(). */
 }
 
 bool BinderLocationBackendAidl::aGnssDataConnClosed()
@@ -1152,39 +1186,7 @@ bool BinderLocationBackendAidl::aGnssRilSetRefLocation(const HybrisAGnssCell &ce
 // AGnssRil
 void BinderLocationBackendAidl::aGnssRilInit()
 {
-    GBinderRemoteReply *reply;
-    int status = 0;
-
-    reply = gbinder_client_transact_sync_reply(m_clientGnss,
-        GNSS_AIDL_GET_EXTENSION_AGNSS_RIL, Q_NULLPTR, &status);
-
-    if (!status) {
-        m_remoteAGnssRil = getExtensionObject(reply);
-
-        if (m_remoteAGnssRil) {
-            qWarning("Initialising AGNSS RIL interface");
-            GBinderLocalRequest *req;
-            m_clientAGnssRil = gbinder_client_new(m_remoteAGnssRil, AGNSS_AIDL_RIL_REMOTE);
-            m_callbackAGnssRil = gbinder_servicemanager_new_local_object
-                (m_sm, AGNSS_AIDL_RIL_CALLBACK, geoclue_binder_agnss_ril_callback, this);
-            gbinder_local_object_set_stability(m_callbackAGnssRil,
-                GBINDER_STABILITY_VINTF);
-
-            gbinder_remote_reply_unref(reply);
-
-            /* IAGnssRil::setCallback */
-            req = gbinder_client_new_request(m_clientAGnssRil);
-            gbinder_local_request_append_local_object(req, m_callbackAGnssRil);
-            reply = gbinder_client_transact_sync_reply(m_clientAGnssRil,
-                AGNSS_AIDL_RIL_SET_CALLBACK, req, &status);
-
-            if (status) {
-                qWarning("Initialising AGNSS RIL interface failed %d", status);
-            }
-            gbinder_local_request_unref(req);
-        }
-    }
-    gbinder_remote_reply_unref(reply);
+    /* AIDL assistance registration is part of gnssInit(). */
 }
 
 bool BinderLocationBackendAidl::isReplySuccess(GBinderRemoteReply *reply)

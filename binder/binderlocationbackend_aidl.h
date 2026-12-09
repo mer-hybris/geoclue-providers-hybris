@@ -21,8 +21,13 @@ class BinderLocationBackendAidl : public BinderLocationBackend
     Q_OBJECT
 public:
     BinderLocationBackendAidl(QObject *parent = 0);
+    ~BinderLocationBackendAidl();
 
     static bool isSupported();
+
+    bool initializationPending() const { return m_initializationPending; }
+    void cancelInitialization();
+    void handleGnssDeath();
 
     // Gnss
     bool gnssInit();
@@ -68,6 +73,28 @@ public:
 
 protected:
     bool isReplySuccess(GBinderRemoteReply *reply);
+
+private:
+    enum InitialisationStage {
+        InitialisationIdle,
+        InitialisationCore,
+        InitialisationExtensionFetch,
+        InitialisationExtensionCallback
+    };
+
+    static void asyncReply(GBinderClient *client, GBinderRemoteReply *reply,
+                           int status, void *user_data);
+    void cancelPending();
+    gulong transactAsync(GBinderClient *client, guint32 code,
+                         GBinderLocalRequest *req);
+    void processAsyncReply(GBinderRemoteReply *reply, int status);
+    void finishInitialisation(bool success);
+
+    bool m_initializationPending = false;
+    GBinderClient *m_pendingClient = Q_NULLPTR;
+    gulong m_pendingId = 0;
+    InitialisationStage m_initialisationStage = InitialisationIdle;
+    int m_extensionIndex = 0;
 };
 
 #endif // BINDERLOCATIONBACKEND_AIDL_H

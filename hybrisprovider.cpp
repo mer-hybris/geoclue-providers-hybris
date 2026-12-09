@@ -153,7 +153,8 @@ const QDBusArgument &operator>>(const QDBusArgument &argument, QList<SatelliteIn
 HybrisProvider::HybrisProvider(QObject *parent)
     : QObject(parent), m_backend(nullptr),
       m_status(StatusUnavailable), m_positionInjectionConnected(false), m_xtraDownloadReply(nullptr), m_xtraServerIndex(0),
-      m_requestedConnect(false), m_gpsStarted(false), m_gnssInitialised(false), m_locationSettings(nullptr),
+      m_requestedConnect(false), m_gpsStarted(false), m_gnssInitialised(false),
+      m_pendingNoCachedAidingData(false), m_locationSettings(nullptr),
       m_networkManager(new NetworkManager(this)), m_cellularTechnology(nullptr),
       m_ofonoExtModemManager(new QOfonoExtModemManager(this)),
       m_connectionManager(new QOfonoConnectionManager(this)), m_connectionContext(nullptr),
@@ -251,8 +252,12 @@ HybrisProvider::HybrisProvider(QObject *parent)
     }
 
     m_backend = getLocationBackend();
-    if (!m_backend)
+    if (m_backend) {
+        connect(m_backend, &HybrisLocationBackend::initializationFinished,
+                this, &HybrisProvider::initializationFinished);
+    } else {
         m_status = StatusError;
+    }
 }
 
 HybrisProvider::~HybrisProvider()
@@ -364,6 +369,8 @@ void HybrisProvider::RemoveReference()
     }
 
     if (m_watchedServices.isEmpty()) {
+        if (m_backend && m_backend->initializationPending())
+            m_backend->cancelInitialization();
         qCDebug(lcGeoclueHybris) << "no watched services, starting idle timer.";
         m_idleTimer.start(QuitIdleTime, this);
     }
@@ -395,19 +402,23 @@ void HybrisProvider::SetOptions(const QVariantMap &options)
         m_watchedServices[service].updateInterval =
             options.value(QStringLiteral("UpdateInterval")).toUInt();
 
-        quint32 updateInterval = minimumRequestedUpdateInterval();
-
-        m_backend->gnssSetPositionMode(m_agpsEnabled ? HYBRIS_GNSS_POSITION_MODE_MS_BASED
-                                                     : HYBRIS_GNSS_POSITION_MODE_STANDALONE,
-                                       HYBRIS_GNSS_POSITION_RECURRENCE_PERIODIC, updateInterval,
-                                       PreferredAccuracy, PreferredInitialFixTime);
+        if (m_backend && !m_backend->initializationPending()) {
+            quint32 updateInterval = minimumRequestedUpdateInterval();
+            m_backend->gnssSetPositionMode(m_agpsEnabled ? HYBRIS_GNSS_POSITION_MODE_MS_BASED
+                                                         : HYBRIS_GNSS_POSITION_MODE_STANDALONE,
+                                           HYBRIS_GNSS_POSITION_RECURRENCE_PERIODIC, updateInterval,
+                                           PreferredAccuracy, PreferredInitialFixTime);
+        }
     }
 
     if (options.contains(QStringLiteral("NoCachedAidingData"))
-            && options.value(QStringLiteral("NoCachedAidingData")).toBool()
-            && m_backend) {
+            && options.value(QStringLiteral("NoCachedAidingData")).toBool()) {
         //GPS_DELETE_ALL = 0xFFFF (almanac, ephemeris, position, time and other cache data)
-        m_backend->gnssDeleteAidingData(0xFFFF);
+        m_pendingNoCachedAidingData = true;
+        if (m_backend && m_gnssInitialised) {
+            m_backend->gnssDeleteAidingData(0xFFFF);
+            m_pendingNoCachedAidingData = false;
+        }
     }
 }
 
@@ -537,6 +548,8 @@ void HybrisProvider::serviceUnregistered(const QString &service)
     m_watcher->removeWatchedService(service);
 
     if (m_watchedServices.isEmpty()) {
+        if (m_backend && m_backend->initializationPending())
+            m_backend->cancelInitialization();
         qCDebug(lcGeoclueHybris) << "no watched services, starting idle timer.";
         m_idleTimer.start(QuitIdleTime, this);
     }
@@ -547,6 +560,8 @@ void HybrisProvider::locationEnabledChanged()
     if (positioningEnabled()) {
         QTimer::singleShot(0, this, [this] { startPositioningIfNeeded(); });
     } else {
+        if (m_backend && m_backend->initializationPending())
+            m_backend->cancelInitialization();
         setLocation(Location());
         stopPositioningIfNeeded();
     }
@@ -1089,7 +1104,12 @@ bool HybrisProvider::ensureGnss()
     if (m_gnssInitialised)
         return true;
 
+    if (m_backend && m_backend->initializationPending())
+        return false;
+
     if (!m_backend || !m_backend->gnssInit()) {
+        if (m_backend && m_backend->initializationPending())
+            return false;
         setStatus(StatusError);
         return false;
     }
@@ -1108,7 +1128,20 @@ bool HybrisProvider::ensureGnss()
     }
 
     m_gnssInitialised = true;
+
+    if (m_pendingNoCachedAidingData) {
+        m_backend->gnssDeleteAidingData(0xFFFF);
+        m_pendingNoCachedAidingData = false;
+    }
     return true;
+}
+
+void HybrisProvider::initializationFinished(bool success)
+{
+    if (success)
+        startPositioningIfNeeded();
+    else
+        setStatus(StatusError);
 }
 
 void HybrisProvider::startPositioningIfNeeded()
