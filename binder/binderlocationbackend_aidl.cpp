@@ -942,18 +942,7 @@ bool BinderLocationBackendAidl::gnssSetPositionMode(
     return ret;
 }
 
-// GnssDebug
-void BinderLocationBackendAidl::gnssDebugInit()
-{
-    /* AIDL extension registration is part of gnssInit(). */
-}
-
 // GnnNi
-void BinderLocationBackendAidl::gnssNiInit()
-{
-    /* AIDL assistance registration is part of gnssInit(). */
-}
-
 void BinderLocationBackendAidl::gnssNiRespond(
     int32_t notifId,
     HybrisGnssUserResponseType userResponse)
@@ -963,11 +952,6 @@ void BinderLocationBackendAidl::gnssNiRespond(
 }
 
 // GnssXtra
-void BinderLocationBackendAidl::gnssXtraInit()
-{
-    /* AIDL assistance registration is part of gnssInit(). */
-}
-
 bool BinderLocationBackendAidl::gnssXtraInjectXtraData(QByteArray &xtraData)
 {
     bool ret = false;
@@ -1000,11 +984,6 @@ bool BinderLocationBackendAidl::gnssXtraInjectXtraData(QByteArray &xtraData)
 }
 
 // AGnss
-void BinderLocationBackendAidl::aGnssInit()
-{
-    /* AIDL assistance registration is part of gnssInit(). */
-}
-
 bool BinderLocationBackendAidl::aGnssDataConnClosed()
 {
     int status = 0;
@@ -1181,12 +1160,6 @@ bool BinderLocationBackendAidl::aGnssRilSetRefLocation(const HybrisAGnssCell &ce
     gbinder_local_request_unref(req);
     gbinder_remote_reply_unref(reply);
     return ret;
-}
-
-// AGnssRil
-void BinderLocationBackendAidl::aGnssRilInit()
-{
-    /* AIDL assistance registration is part of gnssInit(). */
 }
 
 bool BinderLocationBackendAidl::isReplySuccess(GBinderRemoteReply *reply)

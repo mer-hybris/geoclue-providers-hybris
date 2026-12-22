@@ -1107,20 +1107,14 @@ bool HybrisProvider::ensureGnss()
     if (m_backend && m_backend->initializationPending())
         return false;
 
+    // Initialising GNSS opens AGNSS and XTRA, so wait until a client is
+    // allowed to request a position before waking the vendor assistance session.
     if (!m_backend || !m_backend->gnssInit()) {
         if (m_backend && m_backend->initializationPending())
             return false;
         setStatus(StatusError);
         return false;
     }
-
-    // AGNSS and XTRA wake the vendor assistance session, so they are opened
-    // only once a client is allowed to request a position.
-    m_backend->aGnssInit();
-    m_backend->gnssNiInit();
-    m_backend->aGnssRilInit();
-    m_backend->gnssXtraInit();
-    m_backend->gnssDebugInit();
 
     if (!m_suplHost.isEmpty() && m_suplPort > 0) {
         if (!m_backend->aGnssSetServer(HYBRIS_AGNSS_TYPE_SUPL, m_suplHost.toLatin1().constData(), m_suplPort))
