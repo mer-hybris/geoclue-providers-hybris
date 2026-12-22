@@ -44,28 +44,25 @@ public:
                                         uint32_t minIntervalMs, uint32_t preferredAccuracyMeters,
                                         uint32_t preferredTimeMs);
 
-    // GnssDebug
-    void gnssDebugInit();
-
     // GnnNi
-    void gnssNiInit();
     void gnssNiRespond(int32_t notifId, HybrisGnssUserResponseType userResponse);
 
     // GnssXtra
-    void gnssXtraInit();
     bool gnssXtraInjectXtraData(QByteArray &xtraData);
 
     // AGnss
-    void aGnssInit();
     bool aGnssDataConnClosed();
     bool aGnssDataConnFailed();
     bool aGnssDataConnOpen(const QByteArray &apn, const QString &protocol);
     int aGnssSetServer(HybrisAGnssType type, const char* hostname, int port);
 
-    // AGnssRil
-    void aGnssRilInit();
-
 private:
+    void aGnssInit();
+    void gnssNiInit();
+    void aGnssRilInit();
+    void gnssXtraInit();
+    void gnssDebugInit();
+
     gps_device_t *m_gpsDevice;
 
     const GpsInterface *m_gps;

@@ -134,6 +134,13 @@ public:
     explicit HybrisLocationBackend(QObject *parent = 0) : QObject(parent) {};
     virtual ~HybrisLocationBackend() {}
 
+    virtual bool initializationPending() const { return false; }
+    virtual void cancelInitialization() {}
+
+signals:
+    void initializationFinished(bool success);
+
+public:
     // Gnss
     virtual bool gnssInit() = 0;
     virtual bool gnssStart() = 0;
@@ -146,26 +153,19 @@ public:
                                      uint32_t minIntervalMs, uint32_t preferredAccuracyMeters,
                                      uint32_t preferredTimeMs) = 0;
 
-    // GnssDebug
-    virtual void gnssDebugInit() = 0;
-
     // GnnNi
-    virtual void gnssNiInit() = 0;
     virtual void gnssNiRespond(int32_t notifId, HybrisGnssUserResponseType userResponse) = 0;
 
     // GnssXtra
-    virtual void gnssXtraInit() = 0;
     virtual bool gnssXtraInjectXtraData(QByteArray &xtraData) = 0;
 
     // AGnss
-    virtual void aGnssInit() = 0;
     virtual bool aGnssDataConnClosed() = 0;
     virtual bool aGnssDataConnFailed() = 0;
     virtual bool aGnssDataConnOpen(const QByteArray &apn, const QString &protocol) = 0;
     virtual int aGnssSetServer(HybrisAGnssType type, const char* hostname, int port) = 0;
 
     // AGnssRil
-    virtual void aGnssRilInit() = 0;
     virtual bool aGnssRilSetSetId(int type, const QByteArray &setId)
     {
         Q_UNUSED(type)

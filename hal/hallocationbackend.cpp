@@ -501,6 +501,12 @@ bool HalLocationBackend::gnssInit()
         return false;
     }
 
+    aGnssInit();
+    gnssNiInit();
+    aGnssRilInit();
+    gnssXtraInit();
+    gnssDebugInit();
+
     return true;
 }
 

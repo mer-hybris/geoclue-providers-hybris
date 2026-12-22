@@ -757,8 +757,16 @@ bool BinderLocationBackendHidl::gnssInit()
 
     if (!ret) {
         qWarning("Failed to initialise GNSS interface");
+        return false;
     }
-    return ret;
+
+    aGnssInit();
+    gnssNiInit();
+    aGnssRilInit();
+    gnssXtraInit();
+    gnssDebugInit();
+
+    return true;
 }
 
 bool BinderLocationBackendHidl::gnssStart()

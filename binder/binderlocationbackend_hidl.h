@@ -43,26 +43,19 @@ public:
                              uint32_t preferredAccuracyMeters,
                              uint32_t preferredTimeMs);
 
-    // GnssDebug
-    void gnssDebugInit();
-
     // GnnNi
-    void gnssNiInit();
     void gnssNiRespond(int32_t notifId, HybrisGnssUserResponseType userResponse);
 
     // GnssXtra
-    void gnssXtraInit();
     bool gnssXtraInjectXtraData(QByteArray &xtraData);
 
     // AGnss
-    void aGnssInit();
     bool aGnssDataConnClosed();
     bool aGnssDataConnFailed();
     bool aGnssDataConnOpen(const QByteArray &apn, const QString &protocol);
     int aGnssSetServer(HybrisAGnssType type, const char* hostname, int port);
 
     // AGnssRil
-    void aGnssRilInit();
     bool aGnssRilSetSetId(int type, const QByteArray &setId);
     bool aGnssRilSetRefLocation(const HybrisAGnssCell &cell);
 
@@ -70,6 +63,12 @@ protected:
     bool isReplySuccess(GBinderRemoteReply *reply);
 
 private:
+    void aGnssInit();
+    void gnssNiInit();
+    void aGnssRilInit();
+    void gnssXtraInit();
+    void gnssDebugInit();
+
     bool gnssInitInternal(const char *remote,
                           gint32 set_callback,
                           GnssInterface gnssInterface);
